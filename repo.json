@@ -1,0 +1,65 @@
+{
+	"format": "skystreet-repo",
+	"version": 1,
+	"title": "Skystreet Slop Mods",
+	"description": "SSM — авторские моды и карты для Skystreet",
+	"generated": "2026-12-06T09:24:31.462Z",
+	"items": [
+		{
+			"type": "map",
+			"id": "shalya",
+			"title": "Шаля",
+			"description": "OpenStreetMap + рельеф, 7.9 × 7.9 км",
+			"formatVersion": 2,
+			"size": 154866,
+			"sha256": "cc08a84a2cd223d4b8afa357c6707551576bef3ca6a728fa589169c0ec5f8209",
+			"file": "maps/shalya.flymap"
+		},
+		{
+			"type": "map",
+			"id": "verhnyaya-pyshma",
+			"title": "Верхняя Пышма",
+			"description": "OpenStreetMap + рельеф, 6.7 × 6.7 км",
+			"formatVersion": 2,
+			"size": 238111,
+			"sha256": "e9a3c94513aadeeb6560e727f3c4e640f5defdf12b785c8edc564776abf55d61",
+			"file": "maps/verhnyaya-pyshma.flymap"
+		},
+		{
+			"type": "mod",
+			"id": "bicycle",
+			"title": "Велосипед",
+			"description": "Трюковой велосипед: прыжки, скоростной разгон, звонок, крюки с газом, VR-руль и зеркала",
+			"author": "seaz96",
+			"modVersion": "2.1.0",
+			"formatVersion": 2,
+			"size": 9262,
+			"sha256": "6a67105d4f3cb4c6e2767a18e7cc017bad4ba84d39013ad37d2ba2ae7d3ebfb8",
+			"file": "mods/bicycle.flymod"
+		},
+		{
+			"type": "mod",
+			"id": "himars",
+			"title": "HIMARS: удар с БПЛА",
+			"description": "Выбери цель с дроновой камеры и наведи ракету HIMARS на квартал",
+			"author": "seaz96",
+			"modVersion": "1.5.0",
+			"formatVersion": 2,
+			"size": 376805,
+			"sha256": "3684495e0d422b92162e387e2c143a494cae9b0f67d3576850e492eae83ec4fe",
+			"file": "mods/himars.flymod"
+		},
+		{
+			"type": "mod",
+			"id": "titan",
+			"title": "Охота на титанов",
+			"description": "Титаны разных видов и роста, разрушение зданий, паровые атаки и четыре разреза на затылке",
+			"author": "seaz96",
+			"modVersion": "1.2.0",
+			"formatVersion": 2,
+			"size": 14257,
+			"sha256": "cf696ab38b4adfe3ee769a3a0c70dcdaa73f311c516b95748a330c3a8eaac080",
+			"file": "mods/titan.flymod"
+		}
+	]
+}
