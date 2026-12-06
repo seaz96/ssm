@@ -1,10 +1,41 @@
-# Seaz Slop Mods
+<div align="center">
 
-Мод-пак для [Skystreet](https://github.com/Webring/skystreet).
+# SSM
+
+### Skystreet Slop Mods
+
+**Города для полётов. Титаны для охоты. Транспорт для безумных трюков.**
+
+[![Проверки](https://github.com/seaz96/ssm/actions/workflows/check.yml/badge.svg)](https://github.com/seaz96/ssm/actions/workflows/check.yml)
+[![Каталог модов](https://github.com/seaz96/ssm/actions/workflows/skystreet-repo.yml/badge.svg)](https://github.com/seaz96/ssm/actions/workflows/skystreet-repo.yml)
+
+[Играть в Skystreet](https://webring.github.io/skystreet/) · [Исходники игры](https://github.com/Webring/skystreet) · [Каталог SSM](https://github.com/seaz96/ssm/tree/skystreet-repo)
+
+</div>
+
+---
+
+Моды и карты для **Skystreet** — игры про полёты, тросы и исследование города на ПК и в VR.
+
+## Установка
+
+1. Открой Skystreet и раздел **«Репозитории»**.
+2. Добавь репозиторий **`seaz96/ssm`**.
+3. Установи нужные моды или карты и включи их в меню модов.
+
+Обновления устанавливаются из того же каталога. Для ручной установки поддерживаются пакеты `.flymod` и `.flymap`.
+
+## Что внутри
+
+| Мод                                   | Что добавляет                                                    |
+| ------------------------------------- | ---------------------------------------------------------------- |
+| [Велосипед](#велосипед)               | Процедурный велосипед с управлением на ПК и в VR                 |
+| [HIMARS](#himars-удар-с-бпла)         | Наведение с дрона, ракета, взрыв и разрушение квартала           |
+| [Охота на титанов](#охота-на-титанов) | Разные виды гигантов, охота на затылок, пар и разрушаемые здания |
 
 ## Карты
 
-- **Шаля** (`shalya`) — карта 7,9 × 7,9 км с данными OpenStreetMap и рельефом. Доступна в каталоге `seaz96/seaz-slop-mods`.
+- **Шаля** (`shalya`) — карта 7,9 × 7,9 км с данными OpenStreetMap и рельефом. Доступна в каталоге `seaz96/ssm`.
 - **Верхняя Пышма** (`verhnyaya-pyshma`) — карта 6,7 × 6,7 км с данными OpenStreetMap и рельефом.
 
 ## Велосипед
