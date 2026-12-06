@@ -1,0 +1,10 @@
+{
+  "format": "flymod",
+  "version": 2,
+  "id": "bicycle",
+  "title": "Велосипед",
+  "description": "Городской велосипед с педалями, тормозами и рулём для ПК и VR",
+  "author": "seaz96",
+  "modVersion": "1.0.0",
+  "entry": "mod.js"
+}
