@@ -5,8 +5,57 @@ import { activate } from "../mods/bicycle/mod.js";
 
 // The host supplies Vehicle lifecycle and collision. Keep the mod's real model,
 // controls and physics; emulate a floor and a wall through the host boundary.
-function setup({ slope = 0, wall = false } = {}) {
-  let definition;
+function setup({ slope = 0, wall = false, audio = undefined } = {}) {
+  let definition, update, dispose, unload;
+  const scene = new THREE.Scene();
+  const raw = {
+    camera: new THREE.PerspectiveCamera(70),
+    renderer: { xr: { isPresenting: false } },
+    vehicles: { list: [] },
+  };
+  class Hook {
+    constructor() {
+      this.state = "idle";
+      this.anchor = new THREE.Vector3();
+      this.tip = new THREE.Vector3();
+      this.length = 0;
+    }
+    get visible() {
+      return this.state !== "idle";
+    }
+    get attached() {
+      return this.state === "attached";
+    }
+    fire(from, hit) {
+      this.anchor.copy(hit.point);
+      this.dist = from.distanceTo(this.anchor);
+      this.progress = 0;
+      this.state = "flying";
+    }
+    miss(from, direction, distance) {
+      this.state = "missed";
+      this.anchor.copy(from).addScaledVector(direction, distance);
+      this.dist = distance;
+      this.progress = 0;
+    }
+    release() {
+      this.state = "idle";
+    }
+    update(dt, speed, from) {
+      if (this.state === "flying") {
+        this.progress += dt * speed;
+        if (this.progress >= this.dist) {
+          this.state = "attached";
+          this.length = from.distanceTo(this.anchor);
+        }
+      }
+      if (this.state === "missed") {
+        this.progress += dt * speed;
+        if (this.progress >= this.dist * 2) this.release();
+      }
+      this.tip.copy(this.anchor);
+    }
+  }
   class Vehicle {
     constructor(phys, model) {
       Object.assign(this, model);
@@ -17,11 +66,26 @@ function setup({ slope = 0, wall = false } = {}) {
   }
   activate({
     THREE,
+    raw,
+    audio,
+    onWorldLoad(fn) {
+      fn({ group: scene });
+    },
+    onUpdate(fn) {
+      update = fn;
+    },
+    onDispose(fn) {
+      dispose = fn;
+    },
+    onWorldUnload(fn) {
+      unload = fn;
+    },
     registerVehicle(def) {
       definition = def;
     },
     lib: {
       Vehicle,
+      Hook,
       parts: {
         makeScreen: () => ({
           mesh: new THREE.Mesh(),
@@ -55,6 +119,8 @@ function setup({ slope = 0, wall = false } = {}) {
   });
   const bike = definition.create({ gravity: 9.81 });
   bike.phys.place(new THREE.Vector3(0, 0.34, 0), 0);
+  raw.vehicles.list.push(bike);
+  scene.add(bike.group);
   const world = {
     raycast(origin, direction, distance) {
       const y = slope * origin.z;
@@ -68,7 +134,7 @@ function setup({ slope = 0, wall = false } = {}) {
   const tick = (seconds, ctl = {}, dt = 1 / 60) => {
     for (let t = 0; t < seconds; t += dt) bike.phys.step(world, ctl, dt);
   };
-  return { definition, bike, world, tick };
+  return { definition, bike, world, tick, raw, scene, update, dispose, unload };
 }
 
 test("bicycle registers a transport with a complete procedural model", () => {
@@ -138,7 +204,8 @@ test("PC and VR controls work, handlebar grabs steer and release returns to stic
   bike.readControls(input, 1, new Set(["KeyW", "KeyD", "Space"]));
   assert.equal(bike.ctl.throttle, 1);
   assert.equal(bike.ctl.steer, 1);
-  assert.equal(bike.ctl.handbrake, true);
+  assert.equal(bike.ctl.jump, true);
+  assert.equal(bike.ctl.handbrake, false);
   bike.readControls(input, 1, null);
   assert.equal(bike.ctl.throttle, 0.8);
   assert.equal(bike.ctl.brake, 0.3);
@@ -155,4 +222,251 @@ test("PC and VR controls work, handlebar grabs steer and release returns to stic
   assert.equal(bike.ctl.steer, -0.5);
   bike.idleControls(1);
   assert.equal(bike.ctl.brake, 1);
+});
+
+const input = () => ({
+  move: new THREE.Vector2(),
+  head: { fwd: new THREE.Vector3(0, 0, -1) },
+  hands: [0, 1].map(() => ({
+    trigger: 0,
+    grip: 0,
+    aimOrigin: new THREE.Vector3(0, 1, 0),
+    aim: new THREE.Vector3(0, 0, -1),
+  })),
+});
+
+test("bunny hop is edge triggered and cannot repeat while held or double jump in the air", () => {
+  const h = setup();
+  h.tick(0.1);
+  h.bike.phys.step(h.world, { jump: true }, 1 / 60);
+  assert.ok(h.bike.phys.vel.y > 6);
+  const initial = h.bike.phys.vel.y;
+  h.tick(0.15, { jump: true });
+  assert.ok(h.bike.phys.vel.y < initial);
+  h.bike.phys.step(h.world, { jump: false }, 0.01);
+  const midair = h.bike.phys.vel.y;
+  h.bike.phys.step(h.world, { jump: true }, 0.01);
+  assert.ok(
+    h.bike.phys.vel.y < midair,
+    "pressing jump again in air does not add lift",
+  );
+  h.tick(3, { jump: true });
+  assert.ok(
+    Math.abs(h.bike.phys.pos.y - 0.34) < 0.02,
+    "holding jump through landing does not auto-hop",
+  );
+  h.dispose();
+});
+
+test("sprint reaches an obviously faster speed, produces streaks, and restores PC FOV without changing VR FOV", () => {
+  const normal = setup();
+  normal.tick(12, { throttle: 1 });
+  const fast = setup();
+  fast.tick(12, { throttle: 1, sprint: true });
+  assert.ok(fast.bike.phys.speed > normal.bike.phys.speed * 3);
+  assert.ok(fast.bike.phys.speed * 3.6 > 120);
+  fast.bike.animate(0.1);
+  assert.equal(fast.bike.model.streaks.visible, true);
+  for (let i = 0; i < 60; i++) fast.update(1 / 60);
+  assert.ok(fast.raw.camera.fov > 80);
+  fast.raw.renderer.xr.isPresenting = true;
+  fast.update(0.1);
+  assert.equal(fast.raw.camera.fov, 70);
+  fast.dispose();
+  normal.dispose();
+});
+
+test("hooks attach to the world, reel in, and gas lifts the occupied bike; leaving releases both ropes", () => {
+  const h = setup();
+  const controls = input();
+  controls.hands[1].trigger = 1;
+  h.bike.readControls(controls, 1 / 60, new Set(["ControlLeft"]));
+  const world = {
+    ...h.world,
+    raycast(origin, direction, distance) {
+      if (direction.y < -0.5)
+        return h.world.raycast(origin, direction, distance);
+      return {
+        point: new THREE.Vector3(0, 12, -20),
+        normal: new THREE.Vector3(0, 0, 1),
+      };
+    },
+  };
+  h.bike.step(world, 0.1);
+  assert.equal(h.bike.hooks[1].state, "flying");
+  for (let i = 0; i < 120; i++) {
+    h.bike.readControls(controls, 1 / 60, new Set(["ControlLeft"]));
+    h.bike.step(world, 1 / 60);
+  }
+  assert.ok(h.bike.hooks[1].attached);
+  assert.ok(
+    h.bike.phys.pos.y > 2,
+    "rider and bike can gain altitude while seated",
+  );
+  assert.ok(h.bike.phys.pos.z < -4);
+  assert.ok(h.bike.phys.gas < 1);
+  h.bike.animate(0.01);
+  assert.ok(h.bike.ropes[1].visible);
+  h.bike.exited();
+  assert.ok(h.bike.hooks.every((hook) => hook.state === "idle"));
+  h.dispose();
+  assert.equal(h.scene.children.length, 0);
+});
+
+test("gripping handlebars in VR steers without launching a hook; gripping away from the bar launches it", () => {
+  const h = setup(),
+    controls = input(),
+    bar = h.bike.model.handlebar;
+  const grip = bar.grip(1);
+  bar.grab(1, grip);
+  controls.hands[1].grip = 1;
+  bar.drag(1, grip.clone().add(new THREE.Vector3(0, 0, 0.17)));
+  h.bike.readControls(controls, 0.1, null);
+  assert.ok(h.bike.ctl.steer > 0);
+  assert.equal(h.bike.shots.length, 0);
+  bar.release(1);
+  h.bike.readControls(controls, 0.1, null);
+  assert.equal(h.bike.shots.length, 1);
+  h.dispose();
+});
+
+test("mirror cameras render a reflected scene and restore XR, viewport, shadows and render targets even on errors", () => {
+  const h = setup();
+  h.bike.group.updateMatrixWorld(true);
+  h.bike.animate(0);
+  const mirror = h.bike.model.mirrors[0];
+  const camera = new THREE.PerspectiveCamera(70, 1.6, 0.05, 1000);
+  camera.position.set(0, 1.3, 1);
+  camera.lookAt(0, 0.86, -0.46);
+  camera.updateMatrixWorld(true);
+  const target = {},
+    viewport = new THREE.Vector4(1, 2, 800, 600);
+  let current = target,
+    reflected = null;
+  const renderer = {
+    xr: { enabled: true },
+    shadowMap: { autoUpdate: true },
+    getRenderTarget: () => current,
+    setRenderTarget: (t) => {
+      current = t;
+    },
+    getViewport: (out) => out.copy(viewport),
+    setViewport: (v) => assert.deepEqual(v, viewport),
+    clear() {},
+    render(scene, virtual) {
+      assert.equal(this.xr.enabled, false);
+      assert.equal(this.shadowMap.autoUpdate, false);
+      assert.equal(current, mirror.target);
+      assert.ok(h.bike.model.mirrors.every((m) => !m.surface.visible));
+      reflected = virtual;
+    },
+  };
+  mirror.surface.onBeforeRender(renderer, h.scene, camera);
+  assert.ok(reflected);
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+    new THREE.Vector3(0, 0, 1).transformDirection(mirror.surface.matrixWorld),
+    mirror.surface.getWorldPosition(new THREE.Vector3()),
+  );
+  assert.ok(
+    Math.abs(
+      plane.distanceToPoint(camera.position) +
+        plane.distanceToPoint(reflected.position),
+    ) < 0.001,
+  );
+  assert.ok(reflected.projectionMatrix.elements.every(Number.isFinite));
+  assert.equal(current, target);
+  assert.equal(renderer.xr.enabled, true);
+  assert.equal(renderer.shadowMap.autoUpdate, true);
+  mirror.last = -Infinity;
+  renderer.render = () => {
+    throw new Error("test render failure");
+  };
+  assert.throws(
+    () => mirror.surface.onBeforeRender(renderer, h.scene, camera),
+    /test render failure/,
+  );
+  assert.equal(current, target);
+  assert.equal(renderer.xr.enabled, true);
+  assert.ok(mirror.surface.visible);
+  h.dispose();
+});
+
+test("H and VR X ring a bicycle bell once per press, never the car horn; cleanup stops sound and frees mirrors", () => {
+  const sources = [],
+    gains = [];
+  let horns = 0;
+  const audio = {
+    sfxBus: {},
+    horn() {
+      horns++;
+    },
+    ctx: {
+      currentTime: 0,
+      createOscillator() {
+        const n = {
+          frequency: { value: 0 },
+          connect(next) {
+            return next;
+          },
+          start() {
+            this.started = true;
+          },
+          stop() {
+            this.stopped = true;
+          },
+          disconnect() {
+            this.disconnected = true;
+          },
+        };
+        sources.push(n);
+        return n;
+      },
+      createGain() {
+        const n = {
+          gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+          connect(next) {
+            return next;
+          },
+          disconnect() {
+            this.disconnected = true;
+          },
+        };
+        gains.push(n);
+        return n;
+      },
+    },
+  };
+  const h = setup({ audio }),
+    controls = input();
+  h.bike.readControls(controls, 0.01, new Set(["KeyH"]));
+  assert.equal(sources.length, 6);
+  assert.ok(sources.every((s) => s.started));
+  assert.equal(h.bike.horn, null);
+  h.bike.readControls(controls, 0.01, new Set(["KeyH"]));
+  assert.equal(sources.length, 6, "holding H does not spam bells");
+  h.bike.readControls(controls, 0.01, new Set());
+  controls.x = true;
+  h.bike.readControls(controls, 0.01, null);
+  assert.equal(sources.length, 12);
+  assert.equal(horns, 0);
+  let targetsFreed = 0;
+  for (const mirror of h.bike.model.mirrors)
+    mirror.target.addEventListener("dispose", () => targetsFreed++);
+  h.unload();
+  h.dispose();
+  assert.equal(targetsFreed, 2);
+  assert.ok(sources.every((s) => s.disconnected && s.stopped));
+  assert.ok(gains.every((g) => g.disconnected));
+});
+
+test("braking overrides sprint pedalling and stops the bicycle without reversing", () => {
+  const h = setup();
+  h.tick(10, { throttle: 1, sprint: true });
+  assert.ok(h.bike.phys.speed > 30);
+  h.tick(4, { throttle: 1, sprint: true, brake: 1 });
+  assert.ok(h.bike.phys.speed < 0.01);
+  const position = h.bike.phys.pos.clone();
+  h.tick(1, { throttle: 1, sprint: true, brake: 1 });
+  assert.ok(h.bike.phys.pos.distanceTo(position) < 0.01);
+  h.dispose();
 });

@@ -663,15 +663,19 @@ test("walking crumbles small buildings, preserves a large building with a collid
     (o) => o.name === "titan-building-rubble",
   );
   assert.ok(debris.length >= 2);
-  const start = new THREE.Matrix4();
-  debris[0].getMatrixAt(0, start);
+  const fragmentMatrices = Array.from({ length: debris[0].count }, (_, i) => {
+    const matrix = new THREE.Matrix4();
+    debris[0].getMatrixAt(i, matrix);
+    return matrix.elements;
+  });
   h.update(0.1);
-  const after = new THREE.Matrix4();
-  debris[0].getMatrixAt(0, after);
-  assert.notDeepEqual(
-    start.elements,
-    after.elements,
-    "building debris moves through the air",
+  assert.ok(
+    fragmentMatrices.some((elements, i) => {
+      const matrix = new THREE.Matrix4();
+      debris[0].getMatrixAt(i, matrix);
+      return matrix.elements.some((value, j) => value !== elements[j]);
+    }),
+    "airborne chunks move even if the first random fragment has already settled",
   );
   h.blast(cx, cz);
   assert.equal(h.group.getObjectByName("titan-building-remnant"), undefined);
