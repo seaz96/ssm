@@ -25,6 +25,7 @@ export function activate(api) {
       this.quat = new T.Quaternion();
       this.yaw = this.steer = this.wheelSpin = this.impact = 0;
       this.grounded = false;
+      this.pitch = 0;
       this.fwdSpeed = 0;
       this.gas = 1;
       this.jumpHeld = false;
@@ -55,7 +56,53 @@ export function activate(api) {
         hook.release();
         hook.mesh = null;
       }
+      this.pitch = 0;
       this.quat.setFromAxisAngle(up, yaw);
+    }
+
+    support(world) {
+      const contacts = [-0.55, 0.55]
+        .map((z) => {
+          const offset = new T.Vector3(0, 0, z).applyQuaternion(this.quat);
+          const origin = this.pos.clone().add(offset);
+          origin.y += 0.7;
+          const hit = world.raycast(origin, down, 1.6);
+          return hit && hit.normal.y > 0.5
+            ? { point: hit.point.clone(), normal: hit.normal.clone(), offset }
+            : null;
+        })
+        .filter(Boolean);
+      if (!contacts.length)
+        return { height: -Infinity, gap: Infinity, pitch: 0, contacts };
+      // Account for wheel rotation and surface normal, rather than averaging
+      // ground heights under a horizontal frame. Both tyres must clear terrain.
+      const height = Math.max(
+        ...contacts.map((c) => c.point.y + radius / c.normal.y - c.offset.y),
+      );
+      let pitch;
+      if (contacts.length === 2) {
+        const distance = Math.hypot(
+          contacts[0].offset.x - contacts[1].offset.x,
+          contacts[0].offset.z - contacts[1].offset.z,
+        );
+        pitch = Math.atan2(contacts[0].point.y - contacts[1].point.y, distance);
+      } else {
+        const forward = new T.Vector3(
+          -Math.sin(this.yaw),
+          0,
+          -Math.cos(this.yaw),
+        );
+        pitch = Math.atan2(
+          -contacts[0].normal.dot(forward),
+          contacts[0].normal.y,
+        );
+      }
+      return {
+        height,
+        gap: this.pos.y - height,
+        pitch: clamp(pitch, -0.65, 0.65),
+        contacts,
+      };
     }
 
     step(world, ctl, dt) {
@@ -79,22 +126,11 @@ export function activate(api) {
         -Math.cos(this.yaw),
       );
       const right = new T.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-      // Copy hits: the host may reuse raycast scratch vectors.
-      const hits = [-0.55, 0.55].map((z) => {
-        const origin = this.pos.clone().addScaledVector(forward, -z);
-        origin.y += 0.6;
-        const hit = world.raycast(origin, down, 1.25);
-        return hit && hit.normal.y > 0.5 ? hit.point.clone() : null;
-      });
-      const ground = hits.filter(Boolean);
-      const height = ground.length
-        ? ground.reduce((sum, point) => sum + point.y, 0) / ground.length
-        : -Infinity;
-      const gap = this.pos.y - height;
+      const support = this.support(world);
       this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
       this.grounded =
-        ground.length > 0 &&
-        gap <= radius + 0.12 &&
+        support.contacts.length > 0 &&
+        support.gap <= (this.grounded ? 0.12 : 0.035) &&
         this.vel.y <= 1 &&
         this.jumpCooldown <= 0;
       if (ctl.jump && this.grounded) {
@@ -104,7 +140,11 @@ export function activate(api) {
       }
       let vf = this.vel.dot(forward);
       if (this.grounded) {
-        this.vel.y += (180 * (radius - gap) - 24 * this.vel.y) * dt;
+        // A stable contact, not a spring fighting the hull solver on landing.
+        if (!ctl.gas || this.gas <= 0) {
+          this.pos.y = support.height;
+          this.vel.y = 0;
+        }
         const brake = ctl.handbrake ? 1 : clamp(ctl.brake || 0, 0, 1);
         const throttle = clamp(ctl.throttle || 0, 0, 1) * (1 - brake);
         const sprint = !!ctl.sprint && throttle > 0;
@@ -170,7 +210,7 @@ export function activate(api) {
             this.vel.addScaledVector(to.normalize(), 40 * dt);
         }
       }
-      this.vel.y -= this.g * dt;
+      if (!this.grounded || this.thrusting) this.vel.y -= this.g * dt;
       this.pos.addScaledVector(this.vel, dt);
       for (const hook of this.hooks)
         if (hook.attached) {
@@ -183,22 +223,40 @@ export function activate(api) {
             if (outgoing > 0) this.vel.addScaledVector(radial, -outgoing);
           }
         }
-      const pitch =
-        this.grounded && hits.every(Boolean)
-          ? Math.atan2(hits[0].y - hits[1].y, wheelbase)
-          : clamp(
-              Math.atan2(
-                this.vel.y,
-                Math.max(4, Math.hypot(this.vel.x, this.vel.z)),
-              ),
-              -0.55,
-              0.55,
-            );
-      this.quat.setFromEuler(new T.Euler(pitch, this.yaw, 0, "YXZ"));
+      const desiredPitch = this.grounded
+        ? support.pitch
+        : clamp(
+            Math.atan2(
+              this.vel.y,
+              Math.max(4, Math.hypot(this.vel.x, this.vel.z)),
+            ),
+            -0.55,
+            0.55,
+          );
+      const smoothed = T.MathUtils.damp(
+        this.pitch,
+        desiredPitch,
+        this.grounded ? 12 : 4,
+        dt,
+      );
+      this.pitch += clamp(smoothed - this.pitch, -2 * dt, 2 * dt);
+      this.quat.setFromEuler(new T.Euler(this.pitch, this.yaw, 0, "YXZ"));
       this.impact = Math.max(
         this.impact,
         physics.collideHull(world, this, this.c.hull, 0),
       );
+      const landed = this.support(world);
+      if (
+        landed.contacts.length &&
+        landed.gap <= 0.035 &&
+        this.vel.y <= 1 &&
+        this.jumpCooldown <= 0 &&
+        !this.thrusting
+      ) {
+        this.grounded = true;
+        this.pos.y = Math.max(this.pos.y, landed.height);
+        this.vel.y = 0;
+      }
       this.fwdSpeed = this.vel.dot(forward);
       this.wheelSpin += (this.fwdSpeed * dt) / radius;
     }
@@ -263,39 +321,56 @@ export function activate(api) {
   }
 
   function makeMirror(parent, side) {
-    const target = new T.WebGLRenderTarget(256, 160, {
-      minFilter: T.LinearFilter,
+    const target = new T.WebGLRenderTarget(1024, 640, {
+      minFilter: T.LinearMipmapLinearFilter,
       magFilter: T.LinearFilter,
     });
-    const textureMatrix = new T.Matrix4();
+    target.samples = 2;
+    target.texture.generateMipmaps = true;
+    target.texture.anisotropy = Math.min(
+      8,
+      api.raw?.renderer?.capabilities?.getMaxAnisotropy?.() || 1,
+    );
     const material = new T.ShaderMaterial({
       uniforms: {
         reflection: { value: target.texture },
-        textureMatrix: { value: textureMatrix },
       },
       vertexShader:
-        "uniform mat4 textureMatrix; varying vec4 mirrorUv; void main(){mirrorUv=textureMatrix*vec4(position,1.0);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}",
+        "varying vec2 mirrorUv; void main(){mirrorUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}",
       fragmentShader:
-        "uniform sampler2D reflection; varying vec4 mirrorUv; void main(){vec3 c=texture2DProj(reflection,mirrorUv).rgb;gl_FragColor=vec4(c*0.94+vec3(0.025),1.0);\n #include <tonemapping_fragment>\n #include <colorspace_fragment>\n}",
+        "uniform sampler2D reflection; varying vec2 mirrorUv; void main(){vec3 c=texture2D(reflection,vec2(1.0-mirrorUv.x,mirrorUv.y)).rgb;gl_FragColor=vec4(c,1.0);\n #include <tonemapping_fragment>\n #include <colorspace_fragment>\n}",
     });
-    const surface = new T.Mesh(new T.PlaneGeometry(0.19, 0.12), material);
+    const surface = new T.Mesh(new T.PlaneGeometry(0.26, 0.16), material);
     surface.name = side < 0 ? "bicycle-left-mirror" : "bicycle-right-mirror";
-    surface.position.set(side * 0.43, 0.22, 0);
+    surface.position.set(side * 0.45, 0.3, 0);
     surface.rotation.y = side * -0.22;
     parent.add(surface);
     const frame = new T.Mesh(
-      new T.BoxGeometry(0.21, 0.14, 0.025),
+      new T.BoxGeometry(0.28, 0.18, 0.025),
       new T.MeshLambertMaterial({ color: 0x292f33 }),
     );
     frame.position.copy(surface.position);
     frame.rotation.copy(surface.rotation);
     frame.position.z -= 0.02;
     parent.add(frame);
-    const virtual = new T.PerspectiveCamera();
+    const horizontalFov = 120;
+    const verticalFov = T.MathUtils.radToDeg(
+      2 *
+        Math.atan(
+          Math.tan(T.MathUtils.degToRad(horizontalFov / 2)) / (1024 / 640),
+        ),
+    );
+    const virtual = new T.PerspectiveCamera(
+      verticalFov,
+      1024 / 640,
+      0.05,
+      2000,
+    );
     const mirror = {
       surface,
       target,
       virtual,
+      horizontalFov,
       enabled: false,
       last: -Infinity,
     };
@@ -303,7 +378,7 @@ export function activate(api) {
       if (
         !mirror.enabled ||
         mirrorsBusy ||
-        performance.now() - mirror.last < 66
+        performance.now() - mirror.last < 33
       )
         return;
       const eye = camera.isArrayCamera ? camera.cameras[0] : camera;
@@ -316,71 +391,18 @@ export function activate(api) {
       );
       const eyePosition = eye.getWorldPosition(new T.Vector3());
       if (eyePosition.clone().sub(center).dot(normal) <= 0) return;
-      const reflected = eyePosition
-        .clone()
-        .addScaledVector(
-          normal,
-          -2 * eyePosition.clone().sub(center).dot(normal),
-        );
-      const direction = eye.getWorldDirection(new T.Vector3()).reflect(normal);
-      virtual.position.copy(reflected);
-      virtual.up
-        .copy(up)
-        .applyQuaternion(eye.getWorldQuaternion(new T.Quaternion()))
-        .reflect(normal);
-      virtual.lookAt(reflected.clone().add(direction));
-      virtual.updateMatrixWorld(true);
-      virtual.near = eye.near;
+      // Convex rear-view optics. The camera follows the handlebar, rather than
+      // reprojecting a small changing crop of the player's eye projection.
+      const rotation = parent.getWorldQuaternion(new T.Quaternion());
+      const direction = new T.Vector3(side * 0.28, 0.035, 1)
+        .normalize()
+        .applyQuaternion(rotation);
+      virtual.position.copy(center).addScaledVector(direction, 0.06);
+      virtual.up.copy(up).applyQuaternion(rotation);
+      virtual.lookAt(virtual.position.clone().add(direction));
       virtual.far = eye.far;
-      virtual.projectionMatrix.copy(eye.projectionMatrix);
-      // Project into the mirror surface and clip geometry behind the glass.
-      textureMatrix.set(
-        0.5,
-        0,
-        0,
-        0.5,
-        0,
-        0.5,
-        0,
-        0.5,
-        0,
-        0,
-        0.5,
-        0.5,
-        0,
-        0,
-        0,
-        1,
-      );
-      textureMatrix
-        .multiply(virtual.projectionMatrix)
-        .multiply(virtual.matrixWorldInverse)
-        .multiply(surface.matrixWorld);
-      const plane = new T.Plane()
-        .setFromNormalAndCoplanarPoint(normal, center)
-        .applyMatrix4(virtual.matrixWorldInverse);
-      const clip = new T.Vector4(
-          plane.normal.x,
-          plane.normal.y,
-          plane.normal.z,
-          plane.constant,
-        ),
-        p = virtual.projectionMatrix.elements;
-      const q = new T.Vector4(
-        (Math.sign(clip.x) + p[8]) / p[0],
-        (Math.sign(clip.y) + p[9]) / p[5],
-        -1,
-        (1 + p[10]) / p[14],
-      );
-      const dot = clip.dot(q);
-      if (Math.abs(dot) > 1e-6) {
-        clip.multiplyScalar(2 / dot);
-        p[2] = clip.x;
-        p[6] = clip.y;
-        p[10] = clip.z + 1 - 0.003;
-        p[14] = clip.w;
-      }
-      virtual.projectionMatrixInverse.copy(virtual.projectionMatrix).invert();
+      virtual.updateProjectionMatrix();
+      virtual.updateMatrixWorld(true);
       const previousTarget = renderer.getRenderTarget(),
         xr = renderer.xr.enabled,
         shadow = renderer.shadowMap.autoUpdate;
@@ -500,7 +522,7 @@ export function activate(api) {
       tube(
         steering,
         [side * 0.29, 0, 0],
-        [side * 0.43, 0.21, -0.01],
+        [side * 0.45, 0.29, -0.01],
         0.009,
         metal,
       );

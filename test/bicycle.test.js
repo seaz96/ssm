@@ -330,7 +330,7 @@ test("gripping handlebars in VR steers without launching a hook; gripping away f
   h.dispose();
 });
 
-test("mirror cameras render a reflected scene and restore XR, viewport, shadows and render targets even on errors", () => {
+test("wide-angle mirrors use their full high-resolution view and restore renderer state even on errors", () => {
   const h = setup();
   h.bike.group.updateMatrixWorld(true);
   h.bike.animate(0);
@@ -363,15 +363,42 @@ test("mirror cameras render a reflected scene and restore XR, viewport, shadows 
   };
   mirror.surface.onBeforeRender(renderer, h.scene, camera);
   assert.ok(reflected);
-  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
-    new THREE.Vector3(0, 0, 1).transformDirection(mirror.surface.matrixWorld),
-    mirror.surface.getWorldPosition(new THREE.Vector3()),
-  );
+  assert.equal(mirror.target.width, 1024);
+  assert.equal(mirror.target.height, 640);
+  assert.ok(mirror.target.samples >= 2);
+  const horizontalFov =
+    2 *
+    Math.atan(
+      Math.tan(THREE.MathUtils.degToRad(reflected.fov / 2)) * reflected.aspect,
+    );
+  assert.ok(THREE.MathUtils.radToDeg(horizontalFov) >= 119);
+  const forward = reflected.getWorldDirection(new THREE.Vector3());
+  assert.ok(forward.z > 0.9, "mirror shows the road behind the bicycle");
+  const side = new THREE.Vector3(1, 0, 0).applyQuaternion(reflected.quaternion);
+  const widePoint = reflected.position
+    .clone()
+    .addScaledVector(forward, 10)
+    .addScaledVector(side, 10 * Math.tan(THREE.MathUtils.degToRad(50)));
+  const projected = widePoint.project(reflected);
   assert.ok(
-    Math.abs(
-      plane.distanceToPoint(camera.position) +
-        plane.distanceToPoint(reflected.position),
-    ) < 0.001,
+    Math.abs(projected.x) < 1,
+    "rear traffic fifty degrees away is inside the mirror view",
+  );
+  const stablePosition = reflected.position.clone(),
+    stableFov = reflected.fov;
+  camera.position.x += 0.25;
+  camera.fov = 30;
+  camera.updateProjectionMatrix();
+  mirror.last = -Infinity;
+  mirror.surface.onBeforeRender(renderer, h.scene, camera);
+  assert.ok(
+    reflected.position.distanceTo(stablePosition) < 0.0001,
+    "head movement does not teleport the mirror camera",
+  );
+  assert.equal(
+    reflected.fov,
+    stableFov,
+    "mirror FOV is independent of the rider camera and speed effect",
   );
   assert.ok(reflected.projectionMatrix.elements.every(Number.isFinite));
   assert.equal(current, target);
@@ -468,5 +495,61 @@ test("braking overrides sprint pedalling and stops the bicycle without reversing
   const position = h.bike.phys.pos.clone();
   h.tick(1, { throttle: 1, sprint: true, brake: 1 });
   assert.ok(h.bike.phys.pos.distanceTo(position) < 0.01);
+  h.dispose();
+});
+
+test("hard landings settle without an instant pitch flip, ground penetration or repeated bouncing", () => {
+  for (const dt of [1 / 90, 1 / 60, 0.1]) {
+    const h = setup();
+    h.bike.phys.place(new THREE.Vector3(0, 20, 0), 0);
+    let last = h.bike.phys.quat.clone(),
+      touchdowns = 0,
+      previousGrounded = false;
+    const settled = [];
+    for (let time = 0; time < 6; time += dt) {
+      h.bike.phys.step(h.world, {}, dt);
+      assert.ok(
+        h.bike.phys.quat.angleTo(last) <= 2 * dt + 0.00001,
+        "landing tilt must change continuously",
+      );
+      last.copy(h.bike.phys.quat);
+      if (h.bike.phys.grounded && !previousGrounded) touchdowns++;
+      previousGrounded = h.bike.phys.grounded;
+      for (const z of [-0.55, 0.55]) {
+        const center = new THREE.Vector3(0, 0, z)
+          .applyQuaternion(h.bike.phys.quat)
+          .add(h.bike.phys.pos);
+        assert.ok(
+          center.y >= 0.34 - 0.0001,
+          "neither wheel can be left inside the floor",
+        );
+      }
+      if (time > 4) settled.push(h.bike.phys.pos.y);
+    }
+    assert.equal(touchdowns, 1, "contact stays grounded after landing");
+    assert.ok(
+      Math.max(...settled) - Math.min(...settled) < 0.001,
+      "stationary bike does not bounce",
+    );
+    assert.ok(Math.abs(h.bike.phys.pos.y - 0.34) < 0.001);
+    h.dispose();
+  }
+});
+
+test("wheel support follows sloping terrain after a fall without leaving a wheel under the surface", () => {
+  const h = setup({ slope: -0.2 });
+  h.bike.phys.place(new THREE.Vector3(0, 12, 0), 0);
+  for (let i = 0; i < 420; i++) {
+    h.bike.phys.step(h.world, {}, 1 / 60);
+    for (const z of [-0.55, 0.55]) {
+      const center = new THREE.Vector3(0, 0, z)
+        .applyQuaternion(h.bike.phys.quat)
+        .add(h.bike.phys.pos);
+      assert.ok(center.y - -0.2 * center.z >= 0.34 - 0.0001);
+    }
+  }
+  assert.ok(h.bike.phys.grounded);
+  const pitch = new THREE.Euler().setFromQuaternion(h.bike.phys.quat, "YXZ").x;
+  assert.ok(Math.abs(pitch - Math.atan(0.2)) < 0.005);
   h.dispose();
 });
